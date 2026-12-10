@@ -69,16 +69,25 @@ const toB64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) 
 const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 // A design file's page background is used for its PDF only when it has the same shape as the PDF layout: a dark bar on the left (a quarter of the
 // page wide), the rest white or see-through. So the Valkyrys sidebar with its V comes along, and a file with another layout keeps the plain bar.
+// Answers { page: png } (draw the file's background), { sidebar: png } (it is the Valkyrys background: the PDF has its own picture of that bar, with the
+// V where the PDF always had it; the Word picture has it a little lower) or null.
 async function sideArtFits(png) {
-  const bmp = await createImageBitmap(new Blob([png], { type: "image/png" })), W = 100, H = 140;
-  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
-  const cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(bmp, 0, 0, W, H);
-  const px = cx.getImageData(0, 0, W, H).data, at = (x, y) => { const i = (y * W + x) * 4; return { a: px[i + 3], l: (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000 }; };
+  const W = 100, H = 140;
+  const shot = async (bytes) => {
+    const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" })), cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    const cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(bmp, 0, 0, W, H); return cx.getImageData(0, 0, W, H).data;
+  };
+  const px = await shot(png), at = (x, y) => { const i = (y * W + x) * 4; return { a: px[i + 3], l: (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000 }; };
   for (let y = 3; y < H; y += 7) {
-    for (const x of [2, 12, 22]) { const p = at(x, y); if (p.a < 230 || p.l > 90) return false; }
-    for (const x of [30, 45, 60, 75, 90, 97]) { const p = at(x, y); if (p.a > 25 && p.l < 235) return false; }
+    for (const x of [2, 12, 22]) { const p = at(x, y); if (p.a < 230 || p.l > 90) return null; }
+    for (const x of [30, 45, 60, 75, 90, 97]) { const p = at(x, y); if (p.a > 25 && p.l < 235) return null; }
   }
-  return true;
+  try {
+    const A = await loadAssets(), own = await shot(state.docxAssets.background); let d = 0, n = 0; // the bar only (the V is faint: against the plain bar this comes to about 1.5)
+    for (let y = 0; y < H; y++) for (let x = 0; x < 25; x++) for (let c = 0; c < 3; c++) { const i = (y * W + x) * 4 + c; d += Math.abs(px[i] - own[i]); n++; }
+    if (d / n < 0.4) return { sidebar: A.images.sidebar };
+  } catch (e) {}
+  return { page: png };
 }
 const customReady = (id) => customLoads.get(id) || Promise.resolve(null);
 function syncCustoms() {

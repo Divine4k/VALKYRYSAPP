@@ -439,11 +439,11 @@
     return TEMPLATES.filter((t) => t.custom);
   }
   /** gives a listed design its Word file: reads the details and the logo out of it */
-  async function loadCustom(JSZip, id, bytes, fits) { // fits(png): does this page background suit the sidebar layout of the PDF? (none given: not used)
+  async function loadCustom(JSZip, id, bytes, fits) { // fits(png): what to draw for this page background in the PDF's sidebar layout (none given: the plain bar)
     const t = custom(id); if (!t) return null;
     const info = await inspectDocx(JSZip, bytes);
-    let bg = null; try { if (info.background && fits && await fits(info.background)) bg = info.background; } catch (e) {}
-    t.bytes = bytes; t.logo = info.logo; t.background = bg; t.sender = { ...BLANK, ...info.sender }; t.found = Object.keys(info.sender);
+    let art = null; try { if (info.background && fits) art = await fits(info.background); } catch (e) {} // { page } or { sidebar } or null
+    t.bytes = bytes; t.logo = info.logo; t.background = (art && art.page) || null; t.sidebar = (art && art.sidebar) || null; t.sender = { ...BLANK, ...info.sender }; t.found = Object.keys(info.sender);
     return t;
   }
 
@@ -454,7 +454,7 @@
     const plain = assets.images.sidebarPlain || assets.images.sidebar; // the sidebar without the Valkyrys watermark
     if (data.template === "standard") return core.renderInvoice(PDFLib, { ...assets, images: { ...assets.images, logo: null, sidebar: plain } }, data);
     const c = custom(data.template);
-    if (c) return core.renderInvoice(PDFLib, { ...assets, images: { ...assets.images, logo: c.logo || null, sidebar: plain, page: c.background || null } }, data); // the file's logo, else the name; the file's own page background (its sidebar art) when it has one
+    if (c) return core.renderInvoice(PDFLib, { ...assets, images: { ...assets.images, logo: c.logo || null, sidebar: c.sidebar || plain, page: c.background || null } }, data); // the file's logo, else the name; the file's own page background (its sidebar art) when it has one
     return core.renderInvoice(PDFLib, assets, data);
   }
   /** Word file of an invoice in the design named by data.template */
