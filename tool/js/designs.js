@@ -67,6 +67,19 @@ const tplDesc = (t) => tr(t.custom ? "tplDesc_custom" : "tplDesc_" + t.id);
 const customLoads = new Map();
 const toB64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
 const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+// A design file's page background is used for its PDF only when it has the same shape as the PDF layout: a dark bar on the left (a quarter of the
+// page wide), the rest white or see-through. So the Valkyrys sidebar with its V comes along, and a file with another layout keeps the plain bar.
+async function sideArtFits(png) {
+  const bmp = await createImageBitmap(new Blob([png], { type: "image/png" })), W = 100, H = 140;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(bmp, 0, 0, W, H);
+  const px = cx.getImageData(0, 0, W, H).data, at = (x, y) => { const i = (y * W + x) * 4; return { a: px[i + 3], l: (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000 }; };
+  for (let y = 3; y < H; y += 7) {
+    for (const x of [2, 12, 22]) { const p = at(x, y); if (p.a < 230 || p.l > 90) return false; }
+    for (const x of [30, 45, 60, 75, 90, 97]) { const p = at(x, y); if (p.a > 25 && p.l < 235) return false; }
+  }
+  return true;
+}
 const customReady = (id) => customLoads.get(id) || Promise.resolve(null);
 function syncCustoms() {
   const entries = Array.isArray(state.settings.customTemplates) ? state.settings.customTemplates : [];
@@ -76,7 +89,7 @@ function syncCustoms() {
     customLoads.set(t.id, (async () => {
       const raw = e.b64 ? fromB64(e.b64) : desk && desk.readTemplate && e.file ? await desk.readTemplate(e.file) : null;
       if (!raw || !window.JSZip) return null;
-      await TP.loadCustom(JSZip, t.id, new Uint8Array(raw));
+      await TP.loadCustom(JSZip, t.id, new Uint8Array(raw), sideArtFits);
       if (currentTemplate() === t.id) syncDesign(); else renderTplUi();
       if ($("#tplDlg").open && !$("#tplStep1").hidden) renderTplDlg();
       return t;
@@ -100,7 +113,7 @@ async function addCustomBytes(name, bytes, imported) {
   const entry = imported ? { id, name, file: imported.file } : { id, name, b64: toB64(bytes) };
   const list = [...(Array.isArray(state.settings.customTemplates) ? state.settings.customTemplates : []), entry];
   TP.setCustomList(list);
-  const p = TP.loadCustom(JSZip, id, bytes).catch(() => null); customLoads.set(id, p); await p;
+  const p = TP.loadCustom(JSZip, id, bytes, sideArtFits).catch(() => null); customLoads.set(id, p); await p;
   await saveSettingsDoc({ ...state.settings, customTemplates: list });
   tplPick = id; renderTplDlg(); toast(tr("tplAdded", name));
   const nb = $("#tplGrid [data-tpl='" + id + "']"); if (nb) nb.focus();

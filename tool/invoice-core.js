@@ -429,8 +429,8 @@
     const mid = (top, h, size) => top + h / 2 + 0.3415 * size;
 
     // --- sidebar
-    const side = await doc.embedPng(assets.images.sidebar);
-    page.drawImage(side, { x: 0, y: 0, width: SIDE_W, height: PAGE_H });
+    if (assets.images.page) page.drawImage(await doc.embedPng(assets.images.page), { x: 0, y: 0, width: PAGE_W, height: PAGE_H }); // an own design's page background
+    else page.drawImage(await doc.embedPng(assets.images.sidebar), { x: 0, y: 0, width: SIDE_W, height: PAGE_H });
     if (assets.images.logo) {
       const logo = await doc.embedPng(assets.images.logo);
       const lw = 112.5, lh = lw * logo.height / logo.width;

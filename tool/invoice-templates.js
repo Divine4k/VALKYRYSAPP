@@ -290,10 +290,33 @@
     } catch (e) {}
     return null;
   }
-  /** what a design's Word file tells about itself: the sender's details written in it, and its logo */
+  /** a picture behind the text that covers the whole page (the design's own sidebar art), as PNG bytes, or null */
+  async function findBackground(zip) {
+    try {
+      const parts = ["word/document.xml", ...Object.keys(zip.files).filter((n) => /^word\/header\d*\.xml$/.test(n))];
+      for (const part of parts) {
+        const pf = zip.file(part), rf = zip.file(part.replace("word/", "word/_rels/") + ".rels");
+        if (!pf || !rf) continue;
+        const xml = await pf.async("string"), rels = await rf.async("string");
+        for (const d of xml.split(/<wp:anchor /).slice(1)) {
+          const a = d.slice(0, d.indexOf("</wp:anchor>") < 0 ? d.length : d.indexOf("</wp:anchor>"));
+          const ext = a.match(/<wp:extent cx="(\d+)" cy="(\d+)"/), emb = a.match(/r:embed="([^"]+)"/);
+          if (!ext || !emb || !/^[^>]*behindDoc="(1|true)"/.test(a)) continue;
+          if (+ext[1] < 6800000 || +ext[2] < 9600000) continue; // A4 is 7560000 x 10692000
+          const rel = rels.match(new RegExp('Id="' + emb[1] + '"[^>]*Target="([^"]+)"')) || rels.match(new RegExp('Target="([^"]+)"[^>]*Id="' + emb[1] + '"'));
+          const f = rel && zip.file("word/" + rel[1].replace(/^\.?\//, ""));
+          if (!f) continue;
+          const b = await f.async("uint8array");
+          if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return b;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+  /** what a design's Word file tells about itself: the sender's details written in it, its logo and its page background */
   async function inspectDocx(JSZip, bytes) {
     const zip = await JSZip.loadAsync(bytes);
-    return { sender: readSender(await partTexts(zip)), logo: await findLogo(zip) };
+    return { sender: readSender(await partTexts(zip)), logo: await findLogo(zip), background: await findBackground(zip) };
   }
 
   /** fills a design's Word file: [placeholders], the sample client and invoice values, the line rows (the first row is the model), and the
@@ -416,10 +439,11 @@
     return TEMPLATES.filter((t) => t.custom);
   }
   /** gives a listed design its Word file: reads the details and the logo out of it */
-  async function loadCustom(JSZip, id, bytes) {
+  async function loadCustom(JSZip, id, bytes, fits) { // fits(png): does this page background suit the sidebar layout of the PDF? (none given: not used)
     const t = custom(id); if (!t) return null;
     const info = await inspectDocx(JSZip, bytes);
-    t.bytes = bytes; t.logo = info.logo; t.sender = { ...BLANK, ...info.sender }; t.found = Object.keys(info.sender);
+    let bg = null; try { if (info.background && fits && await fits(info.background)) bg = info.background; } catch (e) {}
+    t.bytes = bytes; t.logo = info.logo; t.background = bg; t.sender = { ...BLANK, ...info.sender }; t.found = Object.keys(info.sender);
     return t;
   }
 
@@ -430,7 +454,7 @@
     const plain = assets.images.sidebarPlain || assets.images.sidebar; // the sidebar without the Valkyrys watermark
     if (data.template === "standard") return core.renderInvoice(PDFLib, { ...assets, images: { ...assets.images, logo: null, sidebar: plain } }, data);
     const c = custom(data.template);
-    if (c) return core.renderInvoice(PDFLib, { ...assets, images: { ...assets.images, logo: c.logo || null, sidebar: plain } }, data); // the file's logo, else the name
+    if (c) return core.renderInvoice(PDFLib, { ...assets, images: { ...assets.images, logo: c.logo || null, sidebar: plain, page: c.background || null } }, data); // the file's logo, else the name; the file's own page background (its sidebar art) when it has one
     return core.renderInvoice(PDFLib, assets, data);
   }
   /** Word file of an invoice in the design named by data.template */

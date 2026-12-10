@@ -197,6 +197,7 @@ const fillWz = async (page, p) => { for (const [k, v] of Object.entries(D1)) awa
   t = pdfText(file(62, "pdf"));
   ok(t.includes(OWN.iban) && t.includes("Bouw BV") && t.includes(`62-${year}`), "the PDF (Valkyrys layout) has the details");
   eq(data()[`invoices/62-${year}`].template, cid, "the invoice remembers the own design");
+  eq(await page.evaluate(async (id) => [await sideArtFits(state.docxAssets.background), !!TP.get(id).background], cid), [true, false], "a page background with the sidebar shape (the Valkyrys one, with its V) is used for the PDF, another layout's is not");
   await goTab(page, "settings"); await page.click("#tplChange"); await page.waitForSelector("#tplDlg[open]");
   page.once("dialog", (d) => d.accept()); await page.click(`[data-tpl-del="${cid}"]`);
   await page.waitForFunction(() => !document.querySelector("#tplGrid [data-tpl^=c]"));
