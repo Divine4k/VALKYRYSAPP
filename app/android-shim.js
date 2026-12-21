@@ -80,5 +80,24 @@
     return false;
   };
 
+  // --- updates: the same bridge the desktop app gives the page (js/news.js), here a newer APK. "install" downloads it, "restart" hands it to
+  //     Android's installer (Android asks once more and the app closes while it is replaced).
+  if (A.updState) {
+    const subs = [], waits = [];
+    const cur = () => { try { return JSON.parse(A.updState()); } catch (e) { return { status: "idle" }; } };
+    window.__valkUpd = (st) => {
+      subs.forEach((f) => { try { f(st); } catch (e) {} });
+      for (let i = waits.length - 1; i >= 0; i--) if (!waits[i].busy.includes(st.status)) waits.splice(i, 1)[0].done(st);
+    };
+    const until = (busy, start) => new Promise((done) => { waits.push({ busy, done }); start(); setTimeout(() => { const st = cur(); if (!busy.includes(st.status)) window.__valkUpd(st); }, 300); });
+    window.valkyrysUpdate = {
+      state: async () => cur(),
+      check: () => until(["checking"], () => A.updCheck()),
+      install: () => until(["downloading"], () => A.updInstall()),
+      restart: () => A.updRestart(),
+      onState: (cb) => { subs.push(cb); return () => subs.splice(subs.indexOf(cb), 1); },
+    };
+  }
+
   window.claude = { use: async (name) => { if (name === "db") { await load(); return db; } if (name === "downloads") return downloads; return null; } };
 })();

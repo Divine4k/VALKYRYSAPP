@@ -21,6 +21,14 @@ module.exports = async (c) => {
   ok(JSON.stringify(await page.evaluate(() => window.__shared)) === JSON.stringify([["content://sim/" + encodeURIComponent(saved[0])]]), "sharing passes the saved PDF on", await page.evaluate(() => window.__shared));
   await page.click("button[data-act=download-docx]");
   ok(await wait(() => page.evaluate(() => window.__saved.some((n) => n.endsWith(".docx")))), "the Word file is saved too");
+  // updates: the desktop's update screen works on the phone too
+  await page.click("#andBar button[aria-label]").catch(() => {});
+  await page.click("#tabSettings"); await page.click('#setTabs [data-stab="upd"]'); await page.click("#updCheck");
+  ok(await wait(() => page.isVisible("#updInstall")), "Settings > Updates finds the newer version and offers to install it");
+  await page.click("#updInstall");
+  ok(await wait(() => page.isVisible("#updRestart")), "after the download it offers the last step");
+  await page.click("#updRestart");
+  ok(await page.evaluate(() => window.__restarted) === 1, "which hands the update to the phone's installer");
   ok(errs.length === 0, "no page errors: " + errs.join(" | "));
   await page.waitForTimeout(500); await c.app.close();
   // after a restart everything is still there

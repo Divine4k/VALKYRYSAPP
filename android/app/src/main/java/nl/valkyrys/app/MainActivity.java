@@ -1,10 +1,13 @@
 package nl.valkyrys.app;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageInstaller;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -27,6 +30,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -104,6 +110,28 @@ public class MainActivity extends Activity {
             }
         });
         web.loadUrl(START); // everything is saved as it is made, so a fresh start loses nothing
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (System.currentTimeMillis() - updLastCheckMs > 6 * 3600 * 1000L) updCheck(); // at the start and when the app is opened again later
+    }
+
+    /** the answer of Android's installer to an update we handed over */
+    @Override
+    protected void onNewIntent(Intent in) {
+        super.onNewIntent(in);
+        if (!ACTION_INSTALLED.equals(in.getAction())) return;
+        int st = in.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent ask = in.getParcelableExtra(Intent.EXTRA_INTENT);
+            try { if (ask != null) startActivity(ask); } catch (Exception e) { updFail("install: " + e.getMessage()); }
+        } else if (st != PackageInstaller.STATUS_SUCCESS) {
+            String m = in.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            if (st == PackageInstaller.STATUS_FAILURE_ABORTED) updSet("ready", null); // the person said no: the update stays ready
+            else updFail("install (" + st + ")" + (m == null ? "" : ": " + m));
+        }
     }
 
     @Override
@@ -189,7 +217,145 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------------ updates: a newer APK from the public repo valkyrys-updates
+    // packages/android/latest.json = { version, file, size, sha256, notes }. The newest commit is asked from the GitHub API so a new update
+    // shows at once (raw files of "main" are cached for minutes); the state goes to the page in the shape the desktop app uses (js/news.js).
+    static final String ACTION_INSTALLED = "nl.valkyrys.app.INSTALLED";
+    static final String UPD_REPO = "Divine4k/valkyrys-updates", UPD_DIR = "packages/android/";
+    final Object updLock = new Object();
+    String updStatus = "idle", updError = "", updLastCheck = "", updRef = "main";
+    JSONObject updLatest;
+    double updProgress;
+    long updLastCheckMs;
+    boolean updBusy;
+
+    String versionName() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "0"; } }
+
+    static boolean newer(String a, String b) { // a newer than b
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            int p = 0, q = 0;
+            try { p = i < x.length ? Integer.parseInt(x[i].replaceAll("\\D.*", "")) : 0; q = i < y.length ? Integer.parseInt(y[i].replaceAll("\\D.*", "")) : 0; } catch (Exception e) { return false; }
+            if (p != q) return p > q;
+        }
+        return false;
+    }
+
+    String updStateJson() {
+        synchronized (updLock) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("status", updStatus).put("running", versionName()).put("progress", updProgress).put("lastCheck", updLastCheck).put("error", updError);
+                if (updLatest != null) o.put("latest", updLatest);
+                return o.toString();
+            } catch (Exception e) { return "{}"; }
+        }
+    }
+
+    void updPush() {
+        final String j = updStateJson();
+        runOnUiThread(() -> web.evaluateJavascript("window.__valkUpd && window.__valkUpd(" + j + ")", null));
+    }
+
+    void updSet(String status, String error) { synchronized (updLock) { updStatus = status; updError = error == null ? "" : error; } updPush(); }
+
+    void updFail(String msg) { synchronized (updLock) { updBusy = false; } updSet("error", msg); }
+
+    static HttpURLConnection get(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(15000); c.setReadTimeout(30000); c.setRequestProperty("User-Agent", "valkyrys-android"); c.setRequestProperty("Cache-Control", "no-cache");
+        if (c.getResponseCode() != 200) { int code = c.getResponseCode(); c.disconnect(); throw new Exception("HTTP " + code); }
+        return c;
+    }
+
+    static String getText(String url) throws Exception {
+        HttpURLConnection c = get(url);
+        try (InputStream in = c.getInputStream()) {
+            ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] b = new byte[16384]; int n;
+            while ((n = in.read(b)) > 0) { o.write(b, 0, n); if (o.size() > 2000000) throw new Exception("too large"); }
+            return o.toString("UTF-8");
+        } finally { c.disconnect(); }
+    }
+
+    File updFile() { return new File(getCacheDir(), "update.apk"); }
+
+    void updCheck() {
+        synchronized (updLock) { if (updBusy || "ready".equals(updStatus)) return; updBusy = true; updLastCheckMs = System.currentTimeMillis(); }
+        updSet("checking", null);
+        new Thread(() -> {
+            try {
+                String ref = "main";
+                try { String sha = new JSONObject(getText("https://api.github.com/repos/" + UPD_REPO + "/commits/main")).getString("sha"); if (sha.matches("[0-9a-f]{40}")) ref = sha; } catch (Exception e) { /* the cached "main" will do */ }
+                JSONObject l = new JSONObject(getText("https://raw.githubusercontent.com/" + UPD_REPO + "/" + ref + "/" + UPD_DIR + "latest.json"));
+                String v = l.getString("version");
+                if (!v.matches("\\d+(\\.\\d+){1,3}") || !l.getString("file").matches("[A-Za-z0-9._-]+\\.apk") || !l.getString("sha256").matches("[0-9a-f]{64}")) throw new Exception("latest.json");
+                java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US); f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                synchronized (updLock) { updRef = ref; updLatest = l; updLastCheck = f.format(new java.util.Date()); updBusy = false; }
+                updSet(newer(v, versionName()) ? "available" : "uptodate", null);
+            } catch (Exception e) { updFail(String.valueOf(e.getMessage())); }
+        }).start();
+    }
+
+    void updInstall() {
+        final JSONObject l; final String ref;
+        synchronized (updLock) { if (updBusy || updLatest == null || !"available".equals(updStatus) && !"error".equals(updStatus)) return; updBusy = true; l = updLatest; ref = updRef; updProgress = 0; }
+        updSet("downloading", null);
+        new Thread(() -> {
+            try {
+                long size = l.optLong("size", 0); File tmp = updFile(); tmp.delete();
+                HttpURLConnection c = get("https://raw.githubusercontent.com/" + UPD_REPO + "/" + ref + "/" + UPD_DIR + l.getString("file"));
+                MessageDigest md = MessageDigest.getInstance("SHA-256"); long got = 0, shown = 0;
+                try (InputStream in = c.getInputStream(); FileOutputStream o = new FileOutputStream(tmp)) {
+                    byte[] b = new byte[65536]; int n;
+                    while ((n = in.read(b)) > 0) {
+                        o.write(b, 0, n); md.update(b, 0, n); got += n;
+                        if (got > 200000000L) throw new Exception("too large");
+                        if (size > 0 && got - shown > 150000) { shown = got; synchronized (updLock) { updProgress = Math.min(1, (double) got / size); } updPush(); }
+                    }
+                } finally { c.disconnect(); }
+                StringBuilder hex = new StringBuilder(); for (byte x : md.digest()) hex.append(String.format("%02x", x));
+                if (!hex.toString().equals(l.getString("sha256")) || (size > 0 && got != size)) { tmp.delete(); throw new Exception("download check failed"); }
+                synchronized (updLock) { updProgress = 1; updBusy = false; }
+                updSet("ready", null);
+            } catch (Exception e) { updFail(String.valueOf(e.getMessage())); }
+        }).start();
+    }
+
+    /** hands the downloaded APK to Android's installer; Android asks the person and checks it is signed like this app */
+    void updApply() {
+        new Thread(() -> {
+            try {
+                File f = updFile(); if (!f.exists()) throw new Exception("no file");
+                PackageInstaller pi = getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                sp.setAppPackageName(getPackageName());
+                int id = pi.createSession(sp);
+                try (PackageInstaller.Session s = pi.openSession(id)) {
+                    try (OutputStream o = s.openWrite("base.apk", 0, f.length()); InputStream in = new FileInputStream(f)) {
+                        byte[] b = new byte[65536]; int n; while ((n = in.read(b)) > 0) o.write(b, 0, n);
+                        s.fsync(o);
+                    }
+                    Intent back = new Intent(this, MainActivity.class).setAction(ACTION_INSTALLED);
+                    PendingIntent p = PendingIntent.getActivity(this, id, back, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
+                    s.commit(p.getIntentSender());
+                }
+            } catch (Exception e) { updFail("install: " + e.getMessage()); }
+        }).start();
+    }
+
     class Bridge {
+        @JavascriptInterface
+        public String updState() { return updStateJson(); }
+
+        @JavascriptInterface
+        public void updCheck() { MainActivity.this.updCheck(); }
+
+        @JavascriptInterface
+        public void updInstall() { MainActivity.this.updInstall(); }
+
+        @JavascriptInterface
+        public void updRestart() { updApply(); }
+
         @JavascriptInterface
         public String dbLoad() { synchronized (dbLock) { return db().toString(); } }
 
