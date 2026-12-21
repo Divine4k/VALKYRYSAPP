@@ -59,7 +59,6 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
         s.setSupportZoom(false);
         s.setTextZoom(100);
         s.setMediaPlaybackRequiresUserGesture(false);
@@ -104,11 +103,8 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        if (saved != null) web.restoreState(saved); else web.loadUrl(START);
+        web.loadUrl(START); // everything is saved as it is made, so a fresh start loses nothing
     }
-
-    @Override
-    protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
