@@ -10,3 +10,5 @@ index.before-*.html
 *.exe
 __pycache__/
 keys/*.pem
+el/sim/
+keys/*.txt

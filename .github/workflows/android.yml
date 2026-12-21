@@ -1,0 +1,41 @@
+# Builds the phone app (android/) into an UNSIGNED APK and puts it on the branch "android-build".
+# It is signed afterwards, outside GitHub, with the key that is kept out of the repo (tools/sign_apk.py), and then published.
+name: Android APK
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'tool/**', 'app/android-shim.js', 'tools/build_app.py', 'tools/build_android_web.py', 'electron-app/package.json', '.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: android-apk, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Libraries of the page
+        run: npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/libs" pdf-lib@1.17.1 jszip@3.10.1 pdfjs-dist@6.2.108
+      - name: Web app for the phone
+        run: NPM_TOOLS="$RUNNER_TEMP/libs/node_modules" PDFJS_BUILD="$RUNNER_TEMP/libs/node_modules/pdfjs-dist/legacy/build" python3 tools/build_android_web.py
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: APK
+        run: cd android && gradle --no-daemon :app:assembleRelease
+      - name: Put it on the branch android-build
+        run: |
+          set -eu
+          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          VER=$(node -p "require('./electron-app/package.json').version")
+          mkdir "$RUNNER_TEMP/out" && cp "$APK" "$RUNNER_TEMP/out/valkyrys-unsigned.apk"
+          cd "$RUNNER_TEMP/out"
+          printf '%s\n%s\n' "$VER" "$GITHUB_SHA" > build.txt
+          git init -q -b android-build
+          git config user.name "github-actions" && git config user.email "actions@users.noreply.github.com"
+          git add -A && git commit -q -m "Valkyrys Android $VER (unsigned), built from $GITHUB_SHA"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" android-build

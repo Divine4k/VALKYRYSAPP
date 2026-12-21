@@ -11,9 +11,10 @@ for f in ["invoice-core.js", "invoice-docx.js", "invoice-templates.js", "changel
 shutil.copytree(f"{T}/templates", f"{W}/templates")
 for d in ["css", "i18n", "js"]: shutil.copytree(f"{T}/{d}", f"{W}/{d}")  # the page's styles, texts and scripts (index.html is markup only)
 shutil.copy(f"{T}/vendor/docx.iife.js", f"{W}/vendor/docx.iife.js")
-shutil.copy("/opt/npm-tools/node_modules/pdf-lib/dist/pdf-lib.min.js", f"{W}/vendor/pdf-lib.min.js")
-shutil.copy("/opt/npm-tools/node_modules/jszip/dist/jszip.min.js", f"{W}/vendor/jszip.min.js")
-PJ = "/home/claude/.npm-global/lib/node_modules/pdfjs-dist/legacy/build"
+NT = os.environ.get("NPM_TOOLS", "/opt/npm-tools/node_modules")  # the GitHub build of the phone app sets these two
+shutil.copy(f"{NT}/pdf-lib/dist/pdf-lib.min.js", f"{W}/vendor/pdf-lib.min.js")
+shutil.copy(f"{NT}/jszip/dist/jszip.min.js", f"{W}/vendor/jszip.min.js")
+PJ = os.environ.get("PDFJS_BUILD", "/home/claude/.npm-global/lib/node_modules/pdfjs-dist/legacy/build")
 shutil.copy(f"{PJ}/pdf.min.mjs", f"{W}/vendor/pdf.min.mjs")
 shutil.copy(f"{PJ}/pdf.worker.min.mjs", f"{W}/vendor/pdf.worker.min.mjs")
 shutil.copy(f"{SP}/app/shim.js", f"{W}/vendor/local-shim.js")
