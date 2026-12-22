@@ -33,6 +33,8 @@ module.exports = async (c) => {
   // Documents: the invoice from the app's folder; e-mail: connect a mailbox (fake server), a PO waits in the mail, download it
   await page.click("#tabInv"); await page.click('#tabs [data-tab="docs"]').catch(() => page.click("#tabDocs"));
   ok(await wait(() => page.evaluate(() => !!document.querySelector('#docsList li[data-nr^="70-"]'))), "Documents lists invoice 70 from the app's folder");
+  ok(fs.existsSync(path.join(OUT, "store/Inkooporders/PO-008148.pdf")), "the PO picked from the phone's files is kept in the app's PO folder");
+  ok(await wait(() => page.evaluate(() => !!document.querySelector('#docsList li[data-nr^="70-"]') && !/staat niet in de map/.test(document.querySelector("#docsView, main").innerText)), 6000), "so Documents has the invoice together with its PO");
   const F = require("./fake_imap.js"), PASS = "geheim 1", pdf2 = fs.readFileSync(path.join(__dirname, "../realpo/PO-006344.pdf"));
   const imap = await F.start({ users: { "jan@firma.example": PASS }, boxes: { INBOX: [{ uid: 4, date: new Date(Date.now() - 86400000), subject: "Inkooporder PO-006344", raw: F.poMail({ po: "006344", pdf: pdf2 }) }], Sent: [] }, sentBox: "Sent" });
   const smtp = await F.startSmtp({ users: { "jan@firma.example": PASS } });

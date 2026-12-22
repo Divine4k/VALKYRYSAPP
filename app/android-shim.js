@@ -213,6 +213,16 @@
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") mail.check().catch(() => {}); }); // back in the app: look at once
     } catch (e) { console.error("mail", e); }
 
+    // a purchase order picked from the phone's files is also kept in the app's PO folder, as it would be on the PC (statistics and Documents read it there)
+    document.addEventListener("change", (e) => {
+      const i = e.target; if (!i || i.id !== "file" || !i.files) return;
+      for (const f of [...i.files]) {
+        const n = String(f.name || "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_");
+        if (!/\.pdf$/i.test(n) || !/PO[-_ ]?\d{3,}|inkooporder/i.test(n) || f.size > 40 * 1024 * 1024) continue;
+        f.arrayBuffer().then((ab) => { try { FS.writeFileSync(DIRS.pos + "/" + n, Buffer.from(ab), { flag: "wx" }); } catch (err) {} if (typeof window.refreshPoFolder === "function") window.refreshPoFolder().catch(() => {}); }).catch(() => {});
+      }
+    }, true);
+
     // what makes no sense on a phone: choosing, opening and forgetting the folders
     const st = document.createElement("style");
     st.textContent = "html.android #folderPick, html.android #folderOpen, html.android #folderClear, html.android #poFolderPick, html.android #poFolderOpen, html.android #poFolderClear { display: none !important; }";
