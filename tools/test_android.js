@@ -16,7 +16,8 @@ const ok = (c, m, x) => { n++; if (!c) { fails++; console.log("FAIL", m, x === u
     r.writeHead(200, { "content-type": MIME[p.split(".").pop()] || "application/octet-stream" }); r.end(fs.readFileSync(p));
   });
   await new Promise((d) => srv.listen(0, "127.0.0.1", d));
-  const env = { ...process.env, SIM_URL: `http://127.0.0.1:${srv.address().port}/index.html`, SIM_DB: path.join(OUT, "data.json"), SIM_OUT: OUT };
+  const env = { ...process.env, SIM_URL: `http://127.0.0.1:${srv.address().port}/index.html`, SIM_DB: path.join(OUT, "data.json"), SIM_OUT: OUT, SIM_STORE: path.join(OUT, "store"), SIM_MAIL_PLAIN: "1" };
+  fs.mkdirSync(path.join(OUT, "store"));
   const launch = async () => { const app = await _electron.launch({ executablePath: EL, args: ["--no-sandbox", "--disable-gpu"], env }); const page = await app.firstWindow(); const errs = []; page.on("pageerror", (e) => errs.push(String(e))); return { app, page, errs }; };
   let { app, page, errs } = await launch();
   const shot = (name) => page.screenshot({ path: path.join(OUT, name + ".png") });

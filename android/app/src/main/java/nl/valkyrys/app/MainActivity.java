@@ -38,6 +38,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The whole phone app: one WebView showing the web app from assets/web (the same page as the desktop app).
@@ -343,7 +345,275 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    // ------------------------------------------------------------------ the app's own store folder (invoices, purchase orders, mail.json, designs)
+    // Paths from the page are always inside this folder. Files go out to other apps through FilesProvider (open / share).
+    File storeRoot() { File r = new File(getFilesDir(), "store"); r.mkdirs(); return r; }
+
+    static File inStore(File root, String path) {
+        try {
+            File r = root.getCanonicalFile(), f = new File(r, path == null ? "" : path).getCanonicalFile();
+            return f.equals(r) || f.getPath().startsWith(r.getPath() + File.separator) ? f : null;
+        } catch (Exception e) { return null; }
+    }
+
+    File at(String path) { return inStore(storeRoot(), path); }
+
+    static String mimeOf(String name) {
+        String ext = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase() : "";
+        if (ext.equals("doc")) return "application/msword";
+        return MIME.containsKey(ext) ? MIME.get(ext) : "application/octet-stream";
+    }
+
+    Uri storeUri(String path) {
+        File f = at(path);
+        if (f == null || !f.isFile()) return null;
+        String rel;
+        try { rel = f.getPath().substring(storeRoot().getCanonicalFile().getPath().length() + 1); } catch (Exception e) { return null; } // at() gives the real path too
+        Uri.Builder b = new Uri.Builder().scheme("content").authority(FilesProvider.AUTHORITY);
+        for (String part : rel.split("/")) b.appendPath(part);
+        return b.build();
+    }
+
+    // ------------------------------------------------------------------ sockets for the mail code in the page (IMAP 993, SMTP 465)
+    final Map<Integer, java.net.Socket> socks = new ConcurrentHashMap<>();
+    final AtomicInteger sockSeq = new AtomicInteger();
+
+    void sockEvent(int id, String ev, String data) {
+        final String js = "window.__valkSock && window.__valkSock(" + id + ",'" + ev + "'," + JSONObject.quote(data == null ? "" : data) + ")";
+        runOnUiThread(() -> web.evaluateJavascript(js, null));
+    }
+
+    static String sockCode(Exception e) {
+        if (e instanceof java.net.UnknownHostException) return "ENOTFOUND";
+        if (e instanceof java.net.SocketTimeoutException) return "ETIMEDOUT";
+        if (e instanceof java.net.ConnectException) return "ECONNREFUSED";
+        if (e instanceof javax.net.ssl.SSLException) return "ESSL";
+        return "ECONNRESET";
+    }
+
+    // ------------------------------------------------------------------ mail passwords: encrypted with a key that never leaves the phone (Android Keystore)
+    static final String KEY_ALIAS = "valkyrys-mail";
+
+    javax.crypto.SecretKey mailKey() throws Exception {
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        java.security.Key k = ks.getKey(KEY_ALIAS, null);
+        if (k != null) return (javax.crypto.SecretKey) k;
+        javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        g.init(new android.security.keystore.KeyGenParameterSpec.Builder(KEY_ALIAS, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE).build());
+        return g.generateKey();
+    }
+
+    void shareUris(JSONArray a, final String mime) throws Exception {
+        final ArrayList<Uri> list = new ArrayList<>();
+        for (int i = 0; i < a.length(); i++) list.add(Uri.parse(a.getString(i)));
+        if (list.isEmpty()) return;
+        runOnUiThread(() -> {
+            try {
+                Intent i;
+                if (list.size() == 1) { i = new Intent(Intent.ACTION_SEND); i.putExtra(Intent.EXTRA_STREAM, list.get(0)); }
+                else { i = new Intent(Intent.ACTION_SEND_MULTIPLE); i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, list); }
+                i.setType(mime);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                ClipData cd = ClipData.newRawUri("", list.get(0));
+                for (int k = 1; k < list.size(); k++) cd.addItem(new ClipData.Item(list.get(k)));
+                i.setClipData(cd);
+                startActivity(Intent.createChooser(i, null));
+            } catch (Exception e) { /* nothing to share with */ }
+        });
+    }
+
     class Bridge {
+        // ---- files of the store folder
+        @JavascriptInterface
+        public String fsStat(String path) {
+            try { File f = at(path); if (f == null || !f.exists()) return null; return new JSONObject().put("dir", f.isDirectory()).put("size", f.length()).put("mtime", f.lastModified()).toString(); } catch (Exception e) { return null; }
+        }
+
+        @JavascriptInterface
+        public String fsList(String path) {
+            try {
+                File d = at(path); File[] fs = d == null || !d.isDirectory() ? null : d.listFiles();
+                if (fs == null) return null;
+                JSONArray a = new JSONArray();
+                for (File f : fs) a.put(new JSONObject().put("name", f.getName()).put("dir", f.isDirectory()).put("size", f.length()).put("mtime", f.lastModified()));
+                return a.toString();
+            } catch (Exception e) { return null; }
+        }
+
+        @JavascriptInterface
+        public String fsRead(String path) {
+            try {
+                File f = at(path);
+                if (f == null || !f.isFile() || f.length() > 60L * 1024 * 1024) return null;
+                try (FileInputStream in = new FileInputStream(f)) {
+                    ByteArrayOutputStream o = new ByteArrayOutputStream((int) f.length()); byte[] b = new byte[65536]; int n;
+                    while ((n = in.read(b)) > 0) o.write(b, 0, n);
+                    return Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP);
+                }
+            } catch (Exception e) { return null; }
+        }
+
+        /** flag "wx": only when no such file exists yet. Written to a new file first, then put in place. */
+        @JavascriptInterface
+        public String fsWrite(String path, String base64, String flag) {
+            try {
+                File f = at(path);
+                if (f == null || f.isDirectory()) return "ERR";
+                if ("wx".equals(flag) && f.exists()) return "EEXIST";
+                File dir = f.getParentFile(); if (dir != null) dir.mkdirs();
+                File tmp = new File(f.getPath() + ".part");
+                try (FileOutputStream o = new FileOutputStream(tmp)) { o.write(Base64.decode(base64, Base64.DEFAULT)); o.getFD().sync(); }
+                if (f.exists() && !f.delete()) { tmp.delete(); return "ERR"; }
+                return tmp.renameTo(f) ? "ok" : "ERR";
+            } catch (Exception e) { return "ERR"; }
+        }
+
+        @JavascriptInterface
+        public boolean fsRename(String from, String to) {
+            File a = at(from), b = at(to);
+            if (a == null || b == null || !a.exists()) return false;
+            File dir = b.getParentFile(); if (dir != null) dir.mkdirs();
+            if (b.exists() && !b.delete()) return false;
+            return a.renameTo(b);
+        }
+
+        @JavascriptInterface
+        public boolean fsDelete(String path) { File f = at(path); return f != null && f.isFile() && f.delete(); }
+
+        @JavascriptInterface
+        public boolean fsMkdir(String path) { File f = at(path); return f != null && (f.isDirectory() || f.mkdirs()); }
+
+        /** opens a file of the store in the phone's own viewer */
+        @JavascriptInterface
+        public boolean fsOpen(String path) {
+            final Uri u = storeUri(path);
+            if (u == null) return false;
+            final String mime = mimeOf(path);
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(u, mime);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(i, null));
+                } catch (Exception e) { /* no viewer */ }
+            });
+            return true;
+        }
+
+        /** the share sheet for files of the store (a JSON list of paths) */
+        @JavascriptInterface
+        public void fsShare(String pathsJson) {
+            try {
+                JSONArray a = new JSONArray(pathsJson), uris = new JSONArray();
+                String mime = null;
+                for (int i = 0; i < a.length(); i++) {
+                    Uri u = storeUri(a.getString(i));
+                    if (u == null) continue;
+                    uris.put(u.toString());
+                    String m = mimeOf(a.getString(i)); mime = mime == null || mime.equals(m) ? m : "*/*";
+                }
+                shareUris(uris, mime == null ? "*/*" : mime);
+            } catch (Exception e) { /* bad list */ }
+        }
+
+        /** a help page in the browser (https only; the page only passes its own fixed links) */
+        @JavascriptInterface
+        public void openUrl(String url) {
+            if (url == null || !url.startsWith("https://")) return;
+            runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { /* no browser */ } });
+        }
+
+        /** once: the invoices this app saved into Downloads/Valkyrys before it had its own folders are copied into the store folder `dir` */
+        @JavascriptInterface
+        public int importDownloads(String dir) {
+            int n = 0;
+            try {
+                File to = at(dir); if (to == null) return 0; to.mkdirs();
+                String[] cols = {MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME};
+                try (android.database.Cursor c = getContentResolver().query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cols, MediaStore.Downloads.RELATIVE_PATH + " LIKE ?", new String[]{"%Download/Valkyrys%"}, null)) {
+                    while (c != null && c.moveToNext()) {
+                        String name = c.getString(1);
+                        if (name == null || !name.toLowerCase().matches(".*\\.(pdf|docx)$") || name.contains("/")) continue;
+                        File f = new File(to, name);
+                        if (f.exists()) continue;
+                        Uri u = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0));
+                        try (InputStream in = getContentResolver().openInputStream(u); FileOutputStream o = new FileOutputStream(f)) {
+                            byte[] b = new byte[65536]; int k; while ((k = in.read(b)) > 0) o.write(b, 0, k);
+                            n++;
+                        } catch (Exception e) { f.delete(); }
+                    }
+                }
+            } catch (Exception e) { /* nothing to bring over */ }
+            return n;
+        }
+
+        // ---- mail passwords
+        @JavascriptInterface
+        public String encrypt(String text) {
+            try {
+                javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(javax.crypto.Cipher.ENCRYPT_MODE, mailKey());
+                byte[] iv = c.getIV(), ct = c.doFinal(text.getBytes(StandardCharsets.UTF_8));
+                return "k:" + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+            } catch (Exception e) { return "p:" + Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP); } // no keystore on this phone: the store folder is private to the app anyway
+        }
+
+        @JavascriptInterface
+        public String decrypt(String data) {
+            try {
+                if (data.startsWith("p:")) return new String(Base64.decode(data.substring(2), Base64.DEFAULT), StandardCharsets.UTF_8);
+                String[] p = data.split(":");
+                javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(javax.crypto.Cipher.DECRYPT_MODE, mailKey(), new javax.crypto.spec.GCMParameterSpec(128, Base64.decode(p[1], Base64.DEFAULT)));
+                return new String(c.doFinal(Base64.decode(p[2], Base64.DEFAULT)), StandardCharsets.UTF_8);
+            } catch (Exception e) { return ""; }
+        }
+
+        // ---- sockets
+        @JavascriptInterface
+        public int sockOpen(final String host, final int port, final boolean tls) {
+            final int id = sockSeq.incrementAndGet();
+            new Thread(() -> {
+                java.net.Socket s = null;
+                try {
+                    s = tls ? javax.net.ssl.SSLSocketFactory.getDefault().createSocket() : new java.net.Socket();
+                    socks.put(id, s);
+                    s.connect(new java.net.InetSocketAddress(host, port), 20000);
+                    if (tls) {
+                        javax.net.ssl.SSLSocket ss = (javax.net.ssl.SSLSocket) s;
+                        javax.net.ssl.SSLParameters sp = ss.getSSLParameters();
+                        sp.setEndpointIdentificationAlgorithm("HTTPS"); // the certificate must be the server's own
+                        ss.setSSLParameters(sp);
+                        ss.startHandshake();
+                    }
+                    InputStream in = s.getInputStream(); byte[] b = new byte[65536]; int n;
+                    while ((n = in.read(b)) > 0) sockEvent(id, "data", Base64.encodeToString(b, 0, n, Base64.NO_WRAP));
+                } catch (Exception e) {
+                    if (socks.containsKey(id)) sockEvent(id, "error", sockCode(e) + "|" + e.getMessage()); // not when we closed it ourselves
+                } finally {
+                    socks.remove(id);
+                    try { if (s != null) s.close(); } catch (Exception e) { /* closed */ }
+                    sockEvent(id, "close", "");
+                }
+            }).start();
+            return id;
+        }
+
+        @JavascriptInterface
+        public void sockWrite(int id, String base64) {
+            java.net.Socket s = socks.get(id);
+            if (s == null) return;
+            try { java.io.OutputStream o = s.getOutputStream(); synchronized (s) { o.write(Base64.decode(base64, Base64.DEFAULT)); o.flush(); } } catch (Exception e) { /* the reader reports it */ }
+        }
+
+        @JavascriptInterface
+        public void sockClose(int id) {
+            java.net.Socket s = socks.remove(id);
+            try { if (s != null) s.close(); } catch (Exception e) { /* closed */ }
+        }
+
         @JavascriptInterface
         public String updState() { return updStateJson(); }
 
@@ -391,25 +661,7 @@ public class MainActivity extends Activity {
         /** the share sheet for files saved just now (a JSON list of their content addresses) */
         @JavascriptInterface
         public void share(String urisJson) {
-            try {
-                JSONArray a = new JSONArray(urisJson);
-                final ArrayList<Uri> list = new ArrayList<>();
-                for (int i = 0; i < a.length(); i++) list.add(Uri.parse(a.getString(i)));
-                if (list.isEmpty()) return;
-                runOnUiThread(() -> {
-                    try {
-                        Intent i;
-                        if (list.size() == 1) { i = new Intent(Intent.ACTION_SEND); i.putExtra(Intent.EXTRA_STREAM, list.get(0)); }
-                        else { i = new Intent(Intent.ACTION_SEND_MULTIPLE); i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, list); }
-                        i.setType("application/pdf");
-                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        ClipData cd = ClipData.newRawUri("", list.get(0));
-                        for (int k = 1; k < list.size(); k++) cd.addItem(new ClipData.Item(list.get(k)));
-                        i.setClipData(cd);
-                        startActivity(Intent.createChooser(i, null));
-                    } catch (Exception e) { /* nothing to share with */ }
-                });
-            } catch (Exception e) { /* bad list */ }
+            try { shareUris(new JSONArray(urisJson), "application/pdf"); } catch (Exception e) { /* bad list */ }
         }
 
         /** opens a saved file in the phone's own viewer */

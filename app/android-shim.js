@@ -54,21 +54,23 @@
     const t = T(), pdfs = batch.filter((f) => f.ext === "pdf"), btn = "font:inherit;font-weight:600;border-radius:8px;padding:8px 12px;border:0;min-height:40px;";
     bar.innerHTML = "";
     const msg = document.createElement("span"); msg.style.cssText = "flex:1 1 160px;min-width:0"; msg.textContent = batch.length === 1 ? t.saved1 : t.savedN.replace("{0}", batch.length); bar.appendChild(msg);
-    if (pdfs.length) { const s = document.createElement("button"); s.type = "button"; s.id = "andShare"; s.style.cssText = btn + "background:#f5b301;color:#111"; s.textContent = t.share; s.onclick = () => A.share(JSON.stringify(pdfs.map((f) => f.uri))); bar.appendChild(s); }
-    if (batch.length === 1) { const o = document.createElement("button"); o.type = "button"; o.id = "andOpen"; o.style.cssText = btn + "background:#2a2a2a;color:#fff"; o.textContent = t.open; o.onclick = () => A.open(batch[0].uri, MIME[batch[0].ext] || "*/*"); bar.appendChild(o); }
+    if (pdfs.length) { const s = document.createElement("button"); s.type = "button"; s.id = "andShare"; s.style.cssText = btn + "background:#f5b301;color:#111"; s.textContent = t.share; s.onclick = () => (pdfs.every((f) => f.path) ? A.fsShare(JSON.stringify(pdfs.map((f) => f.path))) : A.share(JSON.stringify(pdfs.map((f) => f.uri)))); bar.appendChild(s); }
+    if (batch.length === 1) { const o = document.createElement("button"); o.type = "button"; o.id = "andOpen"; o.style.cssText = btn + "background:#2a2a2a;color:#fff"; o.textContent = t.open; o.onclick = () => (batch[0].path ? A.fsOpen(batch[0].path) : A.open(batch[0].uri, MIME[batch[0].ext] || "*/*")); bar.appendChild(o); }
     const x = document.createElement("button"); x.type = "button"; x.setAttribute("aria-label", t.close); x.style.cssText = btn + "background:transparent;color:#aaa;padding:8px 10px"; x.textContent = "×"; x.onclick = hideBar; bar.appendChild(x);
     bar.hidden = false; clearTimeout(hideT); hideT = setTimeout(hideBar, 30000);
   }
   function hideBar() { if (bar) bar.hidden = true; batch = []; }
   let lastSave = 0;
+  function noteSaved(f) {
+    if (Date.now() - lastSave > 8000) batch = []; // files saved in one go belong together
+    lastSave = Date.now(); f.ext = f.name.split(".").pop().toLowerCase(); batch.push(f); showBar();
+  }
   const downloads = {
     async save({ filename, data }) {
       const u8 = data instanceof Uint8Array ? data : new Uint8Array(data instanceof Blob ? await data.arrayBuffer() : data instanceof ArrayBuffer ? data : await new Blob([data]).arrayBuffer());
       const uri = A.saveFile(String(filename), b64(u8));
       if (!uri) throw new Error(T().fail);
-      if (Date.now() - lastSave > 8000) batch = []; // files saved in one go belong together
-      lastSave = Date.now();
-      batch.push({ uri, name: String(filename), ext: String(filename).split(".").pop().toLowerCase() }); showBar();
+      noteSaved({ uri, name: String(filename) });
       return { status: "saved" };
     },
   };
@@ -97,6 +99,124 @@
       restart: () => A.updRestart(),
       onState: (cb) => { subs.push(cb); return () => subs.splice(subs.indexOf(cb), 1); },
     };
+  }
+
+  // --- the desktop bridge "window.valkyrys" (electron-app/preload.js) on the phone, so folders, Documents, new POs and mail work as on the PC.
+  //     The two folders are fixed folders inside the app (nothing to choose): Facturen and Inkooporders. Every invoice saved there also gets a
+  //     copy in the phone's Downloads/Valkyrys, where other apps can see it.
+  if (A.fsList && window.ValkNode) {
+    const N = window.ValkNode, FS = N.require("fs"), { Buffer } = N.require("buffer");
+    const DIRS = { invoices: "Facturen", pos: "Inkooporders" }, dirOf = (k) => DIRS[k] || DIRS.invoices, LABEL = { nl: "In de app", en: "In the app", pl: "W aplikacji" };
+    const info = (k) => ({ path: (LABEL[document.documentElement.lang] || LABEL.nl) + " › " + dirOf(k), exists: true });
+    const EXT = /\.(pdf|docx|doc)$/i, SAVE = /\.(pdf|docx)$/i, okRel = (r) => typeof r === "string" && r && !/(^|\/)\.\.(\/|$)|\\|^\//.test(r);
+    const okName = (n) => typeof n === "string" && n.length > 0 && n.length < 240 && !/[\\/:*?"<>|\u0000-\u001f]/.test(n) && n !== "." && n !== "..";
+    for (const d of Object.values(DIRS)) FS.mkdirSync(d);
+    const cfgRead = () => { try { return JSON.parse(FS.readFileSync("config.json", "utf8")) || {}; } catch (e) { return {}; } };
+    const cfgSet = (o) => { try { FS.writeFileSync("config.json", JSON.stringify(Object.assign(cfgRead(), o))); } catch (e) {} };
+    // invoices made before the app had its own folders (saved only into Downloads/Valkyrys) are copied in once, so they stay in Documents
+    if (!cfgRead().imported) { try { A.importDownloads(DIRS.invoices); } catch (e) {} cfgSet({ imported: true }); }
+    const list = (kind) => {
+      const root = dirOf(kind), out = [];
+      const walk = (dir, rel, depth) => {
+        let es; try { es = FS.readdirSync(dir); } catch (e) { return; }
+        for (const e of es) {
+          if (out.length > 5000 || e.name.startsWith(".") || e.name.startsWith("~$")) continue;
+          if (e.isDirectory()) { if (depth < 2) walk(dir + "/" + e.name, rel + e.name + "/", depth + 1); continue; }
+          if (EXT.test(e.name)) out.push({ rel: rel + e.name, name: e.name, ext: e.name.split(".").pop().toLowerCase(), mtime: e.mtime, size: e.size });
+        }
+      };
+      walk(root, "", 0); return out;
+    };
+    const unique = (dir, name) => { const i = name.lastIndexOf("."), base = name.slice(0, i), ext = name.slice(i); let n = name; for (let k = 2; FS.existsSync(dir + "/" + n) && k < 500; k++) n = `${base} (${k})${ext}`; return n; };
+    const LINKS = { gTwoSv: "https://myaccount.google.com/signinoptions/twosv", gAppPw: "https://myaccount.google.com/apppasswords", wpMail: "https://poczta.wp.pl/", wpKonto: "https://konto.wp.pl/", onetMail: "https://poczta.onet.pl/", onetAppPw: "https://pomoc.poczta.onet.pl/hasla-do-aplikacji/5m492k4" };
+    const pickFile = (accept) => new Promise((done) => { // the phone's file picker
+      const i = document.createElement("input"); i.type = "file"; i.accept = accept; i.style.display = "none"; document.body.appendChild(i);
+      let fin = false; const end = (f) => { if (fin) return; fin = true; i.remove(); done(f || null); };
+      i.addEventListener("change", () => end(i.files && i.files[0])); i.addEventListener("cancel", () => end(null));
+      window.addEventListener("focus", () => setTimeout(() => end(i.files && i.files[0]), 1500), { once: true });
+      i.click();
+    });
+    let mail = null; // set below
+    window.valkyrys = {
+      getFolder: async (kind) => info(kind),
+      pickFolder: async (title, kind) => ({ canceled: false, folder: info(kind) }),
+      clearFolder: async () => true,
+      openFolder: async () => false,
+      listFiles: async (kind) => list(kind),
+      readFile: async (rel, kind) => { if (!okRel(rel) || !EXT.test(rel)) return null; try { return new Uint8Array(FS.readFileSync(dirOf(kind) + "/" + rel)); } catch (e) { return null; } },
+      openFile: async (rel, kind) => (okRel(rel) && EXT.test(rel) && A.fsOpen(dirOf(kind) + "/" + rel) ? { ok: true } : { error: "missing" }),
+      revealFile: async (rel, kind) => { if (!okRel(rel) || !FS.existsSync(dirOf(kind) + "/" + rel)) return { error: "missing" }; A.fsShare(JSON.stringify([dirOf(kind) + "/" + rel])); return { ok: true }; }, // no folders to show on a phone: the share sheet instead
+      trashFile: async (rel, kind) => { // kept in a hidden folder of the app, never deleted for good
+        if (!okRel(rel) || !EXT.test(rel)) return { error: "path" };
+        const from = dirOf(kind) + "/" + rel; if (!FS.existsSync(from)) return { error: "missing" };
+        try { FS.mkdirSync(".trash"); FS.renameSync(from, ".trash/" + Date.now() + " " + rel.split("/").pop()); } catch (e) { return { error: "trash" }; }
+        if (kind === "pos" && mail) { try { mail.forget(rel); } catch (e) {} }
+        return { ok: true };
+      },
+      saveFile: async (name, bytes, overwrite) => {
+        if (!okName(name) || !SAVE.test(name)) return { ok: false, error: "name" };
+        const buf = Buffer.from(bytes); if (!buf.length || buf.length > 50 * 1024 * 1024) return { ok: false, error: "size" };
+        const dir = DIRS.invoices, n = overwrite ? name : unique(dir, name);
+        try { FS.writeFileSync(dir + "/" + n, buf); } catch (e) { return { ok: false, error: "write" }; }
+        try { A.saveFile(n, buf.toString("base64")); } catch (e) {} // the copy in Downloads/Valkyrys
+        noteSaved({ path: dir + "/" + n, name: n });
+        return { ok: true, name: n };
+      },
+      openLink: async (key) => (LINKS[key] ? (A.openUrl(LINKS[key]), true) : false),
+      getWelcomed: async () => true, // nothing to ask: the folders are there
+      setWelcomed: async () => true,
+      // "Save as…": into the phone's Downloads/Valkyrys
+      pickAnyDir: async () => ({ canceled: false, dir: "Downloads/Valkyrys" }),
+      saveToDir: async (dir, name, bytes) => { if (!okName(name) || !SAVE.test(name)) return { ok: false, error: "name" }; const uri = A.saveFile(name, Buffer.from(bytes).toString("base64")); if (!uri) return { ok: false, error: "write" }; noteSaved({ uri, name }); return { ok: true, name }; },
+      saveAsZip: async (defaultName) => ({ canceled: false, path: okName(defaultName) && /\.zip$/i.test(defaultName) ? defaultName : "facturen.zip" }),
+      writePicked: async (p, bytes) => { const uri = okName(p) && /\.zip$/i.test(p) ? A.saveFile(p, Buffer.from(bytes).toString("base64")) : ""; if (!uri) return { ok: false, error: "write" }; noteSaved({ uri, name: p }); return { ok: true, path: p, name: p }; },
+      // own invoice designs (Word files), kept in the app's templates folder
+      importTemplate: async () => {
+        const f = await pickFile(".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"); if (!f) return { canceled: true };
+        if (f.size > 30 * 1024 * 1024) return { canceled: false, error: "size" };
+        let buf; try { buf = Buffer.from(await f.arrayBuffer()); } catch (e) { return { canceled: false, error: "read" }; }
+        if (!/\.docx$/i.test(f.name) || buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) return { canceled: false, error: "format" };
+        const id = "c" + Date.now().toString(36) + N.require("crypto").randomBytes(3).toString("hex"), file = id + ".docx";
+        try { FS.mkdirSync("templates"); FS.writeFileSync("templates/" + file, buf); } catch (e) { return { canceled: false, error: "write" }; }
+        return { canceled: false, id, file, name: f.name.replace(/\.docx$/i, ""), bytes: new Uint8Array(buf) };
+      },
+      readTemplate: async (file) => { if (!/^c[a-z0-9]{4,40}\.docx$/.test(String(file))) return null; try { return new Uint8Array(FS.readFileSync("templates/" + file)); } catch (e) { return null; } },
+      removeTemplate: async (file) => { if (/^c[a-z0-9]{4,40}\.docx$/.test(String(file))) { try { FS.unlinkSync("templates/" + file); } catch (e) {} } return true; },
+    };
+
+    // --- e-mail connections "window.valkyrysMail": the desktop app's own mail code (mailfetch.js), with the phone's files and sockets.
+    //     Passwords are kept encrypted by the phone (Android Keystore). Mail is checked while the app is open.
+    try {
+      const subs = [];
+      mail = N.require("mailfetch").create({ dataDir: "", poFolder: () => DIRS.pos, encrypt: (t) => A.encrypt(String(t)), decrypt: (t) => A.decrypt(String(t)),
+        canRun: () => document.visibilityState === "visible", plain: !!window.__valkMailPlain,
+        send: (st) => subs.forEach((f) => { try { f(st); } catch (e) {} }) });
+      const u8 = (r) => (r && r.data ? Object.assign({}, r, { data: new Uint8Array(r.data) }) : r);
+      window.valkyrysMail = {
+        state: async () => mail.state(),
+        add: (o) => mail.add({ provider: String((o && o.provider) || ""), user: String((o && o.user) || ""), pass: String((o && o.pass) || ""), host: String((o && o.host) || "") }),
+        remove: async (id) => mail.remove(String(id)),
+        setEnabled: async (id, on) => mail.setEnabled(String(id), !!on),
+        check: (id) => mail.check(id ? String(id) : undefined),
+        setMode: async (m) => mail.setMode(m === "ask" ? "ask" : "auto"),
+        download: (keys) => mail.download(Array.isArray(keys) ? keys.map(String) : null),
+        peek: (key) => mail.peek(String(key)).then(u8),
+        fetchPos: (l) => mail.fetchPos(Array.isArray(l) ? l.map(String).slice(0, 200) : []),
+        ignore: async (keys) => mail.ignore(Array.isArray(keys) ? keys.map(String) : null),
+        seen: async () => mail.seen(),
+        notify: async () => false,
+        send: (o) => mail.send({ account: String((o && o.account) || ""), to: Array.isArray(o && o.to) ? o.to.map(String).slice(0, 20) : [], subject: String((o && o.subject) || "").slice(0, 300), text: String((o && o.text) || "").slice(0, 20000),
+          fromName: String((o && o.fromName) || "").slice(0, 200), attachments: Array.isArray(o && o.attachments) ? o.attachments.slice(0, 40).map((a) => ({ name: String((a && a.name) || ""), bytes: a && a.bytes })) : [] }),
+        onChange: (cb) => { if (typeof cb !== "function") return () => {}; subs.push(cb); return () => subs.splice(subs.indexOf(cb), 1); },
+      };
+      window.addEventListener("load", () => { mail.auto(1500); });
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") mail.check().catch(() => {}); }); // back in the app: look at once
+    } catch (e) { console.error("mail", e); }
+
+    // what makes no sense on a phone: choosing, opening and forgetting the folders
+    const st = document.createElement("style");
+    st.textContent = "html.android #folderPick, html.android #folderOpen, html.android #folderClear, html.android #poFolderPick, html.android #poFolderOpen, html.android #poFolderClear { display: none !important; }";
+    document.head.appendChild(st);
   }
 
   window.claude = { use: async (name) => { if (name === "db") { await load(); return db; } if (name === "downloads") return downloads; return null; } };
