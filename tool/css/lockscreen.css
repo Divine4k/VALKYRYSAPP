@@ -46,3 +46,8 @@
 .lk-pad { display: flex; justify-content: center; grid-template-columns: none; margin-top: 8px; }
 #lockScreen .lk-pad button[data-act="go"] { width: auto; height: auto; min-height: 40px; padding: 8px 26px; border-radius: 8px; font-size: 15px; font-weight: 700; transform: none; }
 .lk-pad .lk-hide { display: none; }
+
+/* the phone app: the number pad is back (boot-lock.js adds the digits there) */
+.lk-phone .lk-pad { display: grid; grid-template-columns: repeat(3, 66px); margin-top: 14px; }
+#lockScreen.lk-phone .lk-pad button[data-act="go"] { width: 66px; height: 66px; min-height: 0; padding: 0; border-radius: 50%; font-size: 24px; }
+.lk-phone .lk-pad .lk-hide { display: block; visibility: hidden; }

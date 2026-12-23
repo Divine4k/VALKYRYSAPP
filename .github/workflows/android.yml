@@ -4,7 +4,7 @@ name: Android APK
 on:
   push:
     branches: [main]
-    paths: ['android/**', 'tool/**', 'app/android-shim.js', 'app/android-node/**', 'electron-app/mailfetch.js', 'tools/build_app.py', 'tools/build_android_web.py', 'electron-app/package.json', '.github/workflows/android.yml']
+    paths: ['android/**', 'tool/**', 'app/android-*.js', 'app/android-node/**', 'electron-app/mailfetch.js', 'tools/build_app.py', 'tools/build_android_web.py', 'electron-app/package.json', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
   contents: write

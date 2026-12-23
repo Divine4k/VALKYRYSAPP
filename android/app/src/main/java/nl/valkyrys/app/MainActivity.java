@@ -88,6 +88,25 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            // confirm() and alert() of the page as ordinary Android dialogs
+            @Override
+            public boolean onJsConfirm(WebView v, String url, String msg, final android.webkit.JsResult r) {
+                try {
+                    new android.app.AlertDialog.Builder(MainActivity.this).setMessage(msg)
+                            .setPositiveButton(android.R.string.ok, (d, w) -> r.confirm()).setNegativeButton(android.R.string.cancel, (d, w) -> r.cancel())
+                            .setOnCancelListener(d -> r.cancel()).show();
+                } catch (Exception e) { r.cancel(); }
+                return true;
+            }
+
+            @Override
+            public boolean onJsAlert(WebView v, String url, String msg, final android.webkit.JsResult r) {
+                try {
+                    new android.app.AlertDialog.Builder(MainActivity.this).setMessage(msg).setPositiveButton(android.R.string.ok, (d, w) -> r.confirm()).setOnCancelListener(d -> r.confirm()).show();
+                } catch (Exception e) { r.confirm(); }
+                return true;
+            }
+
             @Override
             public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                 if (pickCb != null) pickCb.onReceiveValue(null);
@@ -111,12 +130,20 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        unlocked = !pinRead().has("hash"); // locked from the start when a PIN exists
+        takeIncoming(getIntent());
         web.loadUrl(START); // everything is saved as it is made, so a fresh start loses nothing
     }
 
     @Override
+    protected void onPause() { super.onPause(); pausedAt = System.currentTimeMillis(); }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        // with a PIN: away for more than 5 minutes = locked again (the page starts over at the lock screen)
+        if (unlocked && pausedAt > 0 && System.currentTimeMillis() - pausedAt > 5 * 60 * 1000L && pinRead().has("hash")) { unlocked = false; web.loadUrl(START); }
+        pausedAt = 0;
         if (System.currentTimeMillis() - updLastCheckMs > 6 * 3600 * 1000L) updCheck(); // at the start and when the app is opened again later
     }
 
@@ -124,7 +151,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent in) {
         super.onNewIntent(in);
-        if (!ACTION_INSTALLED.equals(in.getAction())) return;
+        if (!ACTION_INSTALLED.equals(in.getAction())) { takeIncoming(in); return; }
         int st = in.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent ask = in.getParcelableExtra(Intent.EXTRA_INTENT);
@@ -405,6 +432,93 @@ public class MainActivity extends Activity {
         return g.generateKey();
     }
 
+    // ------------------------------------------------------------------ PDFs handed over by another app ("Share" / "Open with" > Valkyrys)
+    // They wait here until the page asks for them (ValkAndroid.incoming), which it does at its start and when __valkIncoming() is called.
+    final ArrayList<JSONObject> incoming = new ArrayList<>();
+
+    void takeIncoming(Intent in) {
+        if (in == null) return;
+        String act = in.getAction();
+        if (!Intent.ACTION_SEND.equals(act) && !Intent.ACTION_SEND_MULTIPLE.equals(act) && !Intent.ACTION_VIEW.equals(act)) return;
+        final ArrayList<Uri> uris = new ArrayList<>();
+        try {
+            if (Intent.ACTION_VIEW.equals(act)) { if (in.getData() != null) uris.add(in.getData()); }
+            else if (Intent.ACTION_SEND.equals(act)) { Uri u = in.getParcelableExtra(Intent.EXTRA_STREAM); if (u != null) uris.add(u); }
+            else { ArrayList<Uri> l = in.getParcelableArrayListExtra(Intent.EXTRA_STREAM); if (l != null) uris.addAll(l); }
+        } catch (Exception e) { /* nothing usable */ }
+        in.setAction(Intent.ACTION_MAIN); // taken: not again after the screen turns
+        if (uris.isEmpty()) return;
+        new Thread(() -> {
+            int n = 0;
+            for (Uri u : uris) {
+                if (u == null || !"content".equals(u.getScheme()) || n >= 20) continue;
+                try {
+                    String name = null;
+                    try (android.database.Cursor c = getContentResolver().query(u, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) { if (c != null && c.moveToFirst()) name = c.getString(0); } catch (Exception e) { /* no name */ }
+                    if (name == null || name.isEmpty()) name = "document.pdf";
+                    if (!name.toLowerCase().endsWith(".pdf")) name += ".pdf";
+                    ByteArrayOutputStream o = new ByteArrayOutputStream();
+                    try (InputStream is = getContentResolver().openInputStream(u)) { byte[] b = new byte[65536]; int k; while ((k = is.read(b)) > 0) { o.write(b, 0, k); if (o.size() > 40 * 1024 * 1024) throw new Exception("too large"); } }
+                    JSONObject j = new JSONObject().put("name", name).put("data", Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP));
+                    synchronized (incoming) { incoming.add(j); }
+                    n++;
+                } catch (Exception e) { /* this one cannot be read */ }
+            }
+            if (n > 0) runOnUiThread(() -> web.evaluateJavascript("window.__valkIncoming && window.__valkIncoming()", null));
+        }).start();
+    }
+
+    // ------------------------------------------------------------------ PIN lock, as on the desktop (pin.json in the app's private folder, outside the store)
+    // After 5 wrong PINs in a row the next try has to wait: 30 s, then doubling up to 15 min. The count is stored.
+    volatile boolean unlocked = true;
+    long pausedAt;
+    final Object pinLock = new Object();
+
+    JSONObject pinRead() { try { File f = new File(getFilesDir(), "pin.json"); return f.exists() ? new JSONObject(read(f)) : new JSONObject(); } catch (Exception e) { return new JSONObject(); } }
+
+    void pinWrite(JSONObject o) { try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), "pin.json"))) { out.write(o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception e) { /* not saved */ } }
+
+    static String hex(byte[] b) { StringBuilder s = new StringBuilder(); for (byte x : b) s.append(String.format("%02x", x)); return s.toString(); }
+
+    static byte[] unhex(String h) { byte[] b = new byte[h.length() / 2]; for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(h.substring(2 * i, 2 * i + 2), 16); return b; }
+
+    static String pinHash(String pin, String saltHex) throws Exception {
+        javax.crypto.spec.PBEKeySpec spec = new javax.crypto.spec.PBEKeySpec(pin.toCharArray(), unhex(saltHex), 120000, 256);
+        return hex(javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded());
+    }
+
+    static boolean pinOk(String pin) { return pin != null && pin.matches("\\d{4,8}"); }
+
+    void pinSet(String pin) throws Exception {
+        byte[] salt = new byte[16]; new java.security.SecureRandom().nextBytes(salt);
+        pinWrite(new JSONObject().put("v", 1).put("salt", hex(salt)).put("hash", pinHash(pin, hex(salt))).put("len", pin.length()).put("fails", 0).put("until", 0));
+    }
+
+    String pinStateJson() {
+        try {
+            JSONObject p = pinRead(); boolean has = p.has("hash"); int len = p.optInt("len", 0);
+            return new JSONObject().put("has", has).put("skipped", p.optBoolean("skipped", false)).put("unlocked", unlocked).put("len", has && len >= 4 && len <= 8 ? len : 0)
+                    .put("wait", Math.max(0, p.optLong("until", 0) - System.currentTimeMillis())).toString();
+        } catch (Exception e) { return "{\"has\":false,\"skipped\":true,\"unlocked\":true}"; }
+    }
+
+    JSONObject pinCheck(String pin) throws Exception {
+        synchronized (pinLock) {
+            JSONObject p = pinRead();
+            if (!p.has("hash")) return new JSONObject().put("ok", true);
+            long wait = p.optLong("until", 0) - System.currentTimeMillis();
+            if (wait > 0) return new JSONObject().put("ok", false).put("wait", wait);
+            boolean good = pinOk(pin) && MessageDigest.isEqual(unhex(pinHash(pin, p.getString("salt"))), unhex(p.getString("hash")));
+            if (good) { if (p.optInt("fails", 0) != 0 || p.optLong("until", 0) != 0) pinWrite(p.put("fails", 0).put("until", 0)); return new JSONObject().put("ok", true); }
+            int fails = p.optInt("fails", 0) + 1;
+            long until = fails >= 5 ? System.currentTimeMillis() + Math.min(30000L << Math.min(fails - 5, 10), 15 * 60000L) : 0;
+            pinWrite(p.put("fails", fails).put("until", until));
+            return new JSONObject().put("ok", false).put("left", Math.max(0, 5 - fails)).put("wait", Math.max(0, until - System.currentTimeMillis()));
+        }
+    }
+
+    static String no(String error) { return "{\"ok\":false,\"error\":\"" + error + "\"}"; }
+
     void shareUris(JSONArray a, final String mime) throws Exception {
         final ArrayList<Uri> list = new ArrayList<>();
         for (int i = 0; i < a.length(); i++) list.add(Uri.parse(a.getString(i)));
@@ -425,6 +539,67 @@ public class MainActivity extends Activity {
     }
 
     class Bridge {
+        // ---- PIN lock
+        @JavascriptInterface
+        public String pinState() { return pinStateJson(); }
+
+        @JavascriptInterface
+        public String pinVerify(String pin) {
+            try {
+                JSONObject r = pinCheck(pin);
+                if (r.optBoolean("ok")) { unlocked = true; JSONObject p = pinRead(); if (p.has("hash") && p.optInt("len", 0) == 0 && pinOk(pin)) pinWrite(p.put("len", pin.length())); }
+                return r.toString();
+            } catch (Exception e) { return no("error"); }
+        }
+
+        @JavascriptInterface
+        public String pinSetup(String pin) { // only when no PIN is set yet
+            try {
+                if (pinRead().has("hash")) return no("exists");
+                if (!pinOk(pin)) return no("format");
+                pinSet(pin); unlocked = true; return "{\"ok\":true}";
+            } catch (Exception e) { return no("error"); }
+        }
+
+        @JavascriptInterface
+        public String pinChange(String oldPin, String pin) {
+            try {
+                if (!unlocked) return no("locked");
+                JSONObject r = pinCheck(oldPin); if (!r.optBoolean("ok")) return r.toString();
+                if (!pinOk(pin)) return no("format");
+                pinSet(pin); return "{\"ok\":true}";
+            } catch (Exception e) { return no("error"); }
+        }
+
+        @JavascriptInterface
+        public String pinRemove(String oldPin) {
+            try {
+                if (!unlocked) return no("locked");
+                JSONObject r = pinCheck(oldPin); if (!r.optBoolean("ok")) return r.toString();
+                pinWrite(new JSONObject().put("v", 1).put("skipped", true)); return "{\"ok\":true}";
+            } catch (Exception e) { return no("error"); }
+        }
+
+        @JavascriptInterface
+        public String pinSkip() {
+            try { if (!pinRead().has("hash")) pinWrite(new JSONObject().put("v", 1).put("skipped", true)); } catch (Exception e) { /* asked again next time */ }
+            return "{\"ok\":true}";
+        }
+
+        /** the PDFs another app handed over since the last call: [{ name, data (base64) }] */
+        @JavascriptInterface
+        public String incoming() {
+            synchronized (incoming) { JSONArray a = new JSONArray(); for (JSONObject j : incoming) a.put(j); incoming.clear(); return a.toString(); }
+        }
+
+        /** removes the copy this app put in Downloads/Valkyrys (only files the app saved there itself can be removed) */
+        @JavascriptInterface
+        public int downloadsDelete(String name) {
+            try {
+                return getContentResolver().delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, MediaStore.Downloads.RELATIVE_PATH + " LIKE ? AND " + MediaStore.Downloads.DISPLAY_NAME + " = ?", new String[]{"%Download/Valkyrys%", name});
+            } catch (Exception e) { return 0; }
+        }
+
         // ---- files of the store folder
         @JavascriptInterface
         public String fsStat(String path) {

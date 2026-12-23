@@ -34,5 +34,5 @@
 .updbar .updprog { flex: 1 0 100%; margin: 0 0 2px; max-width: none; }
 body.upd-on #toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 html.side-anim #bars { transition: left .18s ease; }
-@media (max-width: 559px) { #bars { left: 8px; right: 8px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); } body.upd-on #toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)); } }
+@media (max-width: 559px) { body.upd-on { padding-bottom: calc(190px + env(safe-area-inset-bottom, 0px)); } /* room to scroll the last rows out from under the update bar */ #bars { left: 8px; right: 8px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); } body.upd-on #toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)); } }
 @media (prefers-reduced-motion: reduce) { .updprog > span, html.side-anim #bars { transition: none; } }

@@ -3,7 +3,14 @@ module.exports = async (c) => {
   let { page, errs } = c; const { ok, PO, OUT } = c, fs = require("fs"), path = require("path");
   const wait = async (f, ms = 15000) => { for (const t = Date.now(); Date.now() - t < ms;) { if (await f()) return true; await page.waitForTimeout(200); } return false; };
   // first start: language, design, own details with the first invoice number
-  await page.click(".lk-langs [data-lang=nl]"); await page.waitForSelector("#tplDlg[open]");
+  await page.click(".lk-langs [data-lang=nl]");
+  // the PIN question, with the phone's number pad
+  await page.click("#lkAskYes");
+  ok(await page.evaluate(() => document.querySelectorAll("#lockScreen .lk-pad button[data-d]").length === 10 && document.querySelector("#lkIn").getAttribute("inputmode") === "none"), "the lock screen has a number pad on the phone (the phone's keyboard stays away)");
+  const tap = async (digits) => { for (const d of digits) await page.click(`#lockScreen .lk-pad button[data-d="${d}"]`); };
+  await tap("1234"); await page.click('#lockScreen .lk-pad button[data-act="go"]'); await tap("1234");
+  ok(await wait(() => page.evaluate(() => !document.querySelector("#lockScreen")), 5000), "a PIN is chosen with the pad");
+  await page.waitForSelector("#tplDlg[open]");
   ok(await page.evaluate(() => document.documentElement.classList.contains("android")), "the page knows it runs in the phone app");
   await page.click('#tplGrid [data-tpl="valkyrys"]'); await page.click("#tplNext");
   await page.fill("#wzstart", "70"); await page.click("#tplDone"); await page.waitForFunction(() => !document.querySelector("#tplDlg").open);
@@ -62,11 +69,33 @@ module.exports = async (c) => {
   }
   ok(await wait(() => imap.log.some((l) => /APPEND/i.test(l))), "and a copy goes into the mailbox's Sent folder");
   imap.close(); smtp.close();
+  // a PDF shared to Valkyrys from another app lands on the Invoices tab as a new card, and in the PO folder
+  await page.click("#tabStats");
+  await page.evaluate((b64) => window.__simShare("PO-006475.pdf", b64), fs.readFileSync(path.join(__dirname, "../realpo/PO-006475.pdf")).toString("base64"));
+  ok(await wait(() => page.evaluate(() => [...document.querySelectorAll("article.po h3")].some((h) => /006475/.test(h.textContent)) && document.querySelector("#tabInv").getAttribute("aria-selected") === "true")), "a PDF shared from another app opens as a card on the Invoices tab");
+  ok(await wait(() => fs.existsSync(path.join(OUT, "store/Inkooporders/PO-006475.pdf"))), "and is kept in the PO folder");
+  ok(/Delen of „Openen met”/.test(await page.textContent(".dhint")), "the hint speaks of adding and sharing, not dragging");
+  // deleting an invoice: gone from the app's folder and from Downloads/Valkyrys
+  await page.click("#tabDocs"); await page.waitForSelector('#docsList li[data-nr^="70-"] button[data-deldoc]');
+  ok(await page.isVisible("#bars") , "(the update bar is still on screen)");
+  await page.evaluate(() => document.querySelector('#docsList li[data-nr^="70-"] button[data-deldoc]').scrollIntoView({ block: "center" })); // out from under the bottom bar, as a finger would scroll
+  await page.click('#docsList li[data-nr^="70-"] button[data-deldoc]'); await page.waitForSelector("#delDlg[open]");
+  ok(/ook de kopie in Downloads\/Valkyrys/.test(await page.textContent("#delDlg")), "the delete question says the copy in Downloads goes too");
+  await page.click("#delGo");
+  ok(await wait(() => !fs.existsSync(path.join(OUT, "store/Facturen", saved[0])) && !fs.existsSync(path.join(OUT, saved[0]))), "the invoice PDF is gone from the app's folder and from Downloads/Valkyrys", await page.evaluate(() => window.__dlDeleted));
+  ok(await wait(() => page.evaluate(() => !document.querySelector('#docsList li[data-nr^="70-"]:not(.po-only)'))), "and from Documents");
   ok(errs.length === 0, "no page errors: " + errs.join(" | "));
   await page.waitForTimeout(500); await c.app.close();
   // after a restart everything is still there
-  ({ page, errs } = await c.launch()); await page.waitForSelector("#tabInv"); await page.click("#tabInv");
-  ok(await wait(() => page.evaluate(() => /71-\d{4}/.test(document.body.innerText))), "after a restart the next invoice is 71");
+  ({ page, errs } = await c.launch()); await page.waitForSelector("#lockScreen.lk-phone");
+  ok(await page.evaluate(() => document.body.inert === true), "after a restart the app is locked");
+  await page.click('#lockScreen .lk-pad button[data-d="9"]'); await page.click('#lockScreen .lk-pad button[data-act="del"]');
+  for (const d of "1234") await page.click(`#lockScreen .lk-pad button[data-d="${d}"]`);
+  ok(await wait(() => page.evaluate(() => !document.querySelector("#lockScreen")), 5000), "the PIN on the pad opens it");
+  await page.waitForSelector("#tabInv"); await page.click("#tabInv");
+  ok(await wait(() => page.evaluate(() => /70-\d{4}/.test(document.querySelector(".nextbox").innerText))), "the data is still there (70 is free again after the delete)", await page.evaluate(() => document.querySelector(".nextbox").innerText));
+  await page.click("#tabSettings");
+  ok(await page.isVisible('#setTabs [data-stab="pin"], #setTabs [data-stab="lock"], #setTabs [data-stab="sec"]'), "Settings has the PIN tab");
   ok(await page.evaluate(() => !document.querySelector("dialog[open]") && !document.querySelector(".lk-langs")), "and nothing of the first start is asked again");
   ok(errs.length === 0, "no page errors after the restart: " + errs.join(" | "));
 };

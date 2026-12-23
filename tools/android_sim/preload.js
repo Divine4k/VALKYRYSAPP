@@ -11,6 +11,11 @@ const at = (p) => { const f = path.resolve(STORE, p); if (f !== STORE && !f.star
 const socks = new Map(); let sockSeq = 0;
 if (process.env.SIM_MAIL_PLAIN) window.__valkMailPlain = true; // the tests' fake mail servers speak plain TCP
 window.__fsOpened = []; window.__fsShared = []; window.__urls = [];
+const PINF = STORE ? path.join(STORE, "..", "pin.json") : "";
+const pinRead = () => { try { return JSON.parse(fs.readFileSync(PINF, "utf8")); } catch (e) { return {}; } }, pinWrite = (o) => fs.writeFileSync(PINF, JSON.stringify(o));
+let simUnlocked = !pinRead().hash, simIncoming = [];
+window.__dlDeleted = [];
+window.__simShare = (name, b64) => { simIncoming.push({ name, data: b64 }); if (window.__valkIncoming) window.__valkIncoming(); }; // as if another app shared a PDF with Valkyrys
 window.ValkAndroid = {
   dbLoad: () => JSON.stringify(db),
   dbPut: (p, j) => { db[p] = JSON.parse(j); keep(); },
@@ -39,6 +44,15 @@ window.ValkAndroid = {
   },
   sockWrite: (id, b64) => { const s = socks.get(id); if (s) s.write(Buffer.from(b64, "base64")); },
   sockClose: (id) => { const s = socks.get(id); if (s) s.destroy(); },
+  // PIN (kept in SIM_STORE/../pin.json, plain hash: only the page side is tested here), PDFs from "another app", the Downloads copy
+  pinState: () => { const p = pinRead(); return JSON.stringify({ has: !!p.hash, skipped: !!p.skipped, unlocked: simUnlocked, len: p.hash ? p.len : 0, wait: 0 }); },
+  pinVerify: (pin) => { const p = pinRead(); const ok = !p.hash || p.hash === "h" + pin; if (ok) simUnlocked = true; return JSON.stringify(ok ? { ok: true } : { ok: false, left: 4, wait: 0 }); },
+  pinSetup: (pin) => { if (pinRead().hash) return JSON.stringify({ ok: false, error: "exists" }); pinWrite({ hash: "h" + pin, len: pin.length }); simUnlocked = true; return JSON.stringify({ ok: true }); },
+  pinChange: (o, pin) => { if (pinRead().hash !== "h" + o) return JSON.stringify({ ok: false, left: 4, wait: 0 }); pinWrite({ hash: "h" + pin, len: pin.length }); return JSON.stringify({ ok: true }); },
+  pinRemove: (o) => { if (pinRead().hash !== "h" + o) return JSON.stringify({ ok: false, left: 4, wait: 0 }); pinWrite({ skipped: true }); return JSON.stringify({ ok: true }); },
+  pinSkip: () => { if (!pinRead().hash) pinWrite({ skipped: true }); return JSON.stringify({ ok: true }); },
+  incoming: () => { const l = simIncoming; simIncoming = []; return JSON.stringify(l); },
+  downloadsDelete: (name) => { window.__dlDeleted.push(name); const f = process.env.SIM_OUT && path.join(process.env.SIM_OUT, name); if (f && fs.existsSync(f)) { fs.unlinkSync(f); return 1; } return 0; },
   // updates: the fake knows of version 9.9.9; downloading takes a moment; "restart" is only noted
   updState: () => JSON.stringify(upd),
   updCheck: () => { setU({ status: "checking" }); setTimeout(() => setU({ status: "available", latest: { version: "9.9.9", size: 2300000, notes: [] }, lastCheck: new Date().toISOString() }), 150); },

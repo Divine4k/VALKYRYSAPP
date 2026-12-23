@@ -68,6 +68,8 @@
   var show = false; // the eye beside the dots: digits instead of dots
   // no on-screen digits: the PIN is typed on the keyboard. Only a confirm button, for the step whose length is not known yet (Enter works too)
   var keys = '<button type="button" data-act="go" class="primary">' + t("go") + "</button>";
+  var phone = !!window.ValkAndroid; // the phone app: an on-screen number pad, and the phone's own keyboard stays away
+  if (phone) { keys = ""; for (var kd = 1; kd <= 9; kd++) keys += '<button type="button" data-d="' + kd + '">' + kd + "</button>"; keys += '<button type="button" class="lk-fn" data-act="del" aria-label="⌫">⌫</button><button type="button" data-d="0">0</button><button type="button" data-act="go" class="primary" aria-label="' + t("go") + '">✓</button>'; }
   root.innerHTML = '<div class="lk-main"><form class="lk-card" id="lkForm" autocomplete="off" novalidate>' +
     '<header class="band"><img src="img/logo-white.png" alt="Valkyrys"><span>' + t("appTitle") + "</span></header>" +
     '<div class="lk-body"><h2 id="lkTitle"></h2><p class="small lk-sub" id="lkSub"></p>' +
@@ -76,11 +78,12 @@
     '<div class="lk-dotrow"><div class="lk-dots" id="lkDots" aria-hidden="true"></div><button type="button" class="ghost lk-eye" id="lkEye" aria-pressed="false">' + LK_EYE + '</button></div><p class="lk-err" id="lkErr" role="alert"></p><div class="lk-pad">' + keys + "</div>" +
     '<div class="lk-actions">' + (setup ? '<button type="button" class="ghost" id="lkBack">' + t("back") + "</button>" : '<button type="button" class="ghost" id="lkForgotBtn" aria-expanded="false">' + t("forgot") + '</button><p class="small" id="lkForgot" hidden>' + t("forgotText") + "</p>") + "</div></div></form></div>";
   document.documentElement.appendChild(root);
+  if (phone) { root.classList.add("lk-phone"); document.getElementById("lkIn").setAttribute("inputmode", "none"); }
   document.body.inert = true;
   var $ = function (id) { return document.getElementById(id); }, form = $("lkForm"), inp = $("lkIn"), dots = $("lkDots"), err = $("lkErr"), goBtn = root.querySelector('[data-act="go"]'), pad = root.querySelectorAll(".lk-pad button");
   var langBox = step === "lang" ? langButtons(function () { // texts made before the choice follow it, then the PIN question
     $("lkAskYes").textContent = t("askYes"); $("lkAskNo").textContent = t("askNo"); $("lkBack").textContent = t("back");
-    goBtn.textContent = t("go");
+    if (phone) goBtn.setAttribute("aria-label", t("go")); else goBtn.textContent = t("go");
     setStep("ask"); $("lkAskYes").focus();
   }) : null;
   if (langBox) dots.parentNode.parentNode.insertBefore(langBox, dots.parentNode); // before the row with the dots and the eye

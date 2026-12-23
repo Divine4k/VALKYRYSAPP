@@ -115,6 +115,8 @@
     const cfgSet = (o) => { try { FS.writeFileSync("config.json", JSON.stringify(Object.assign(cfgRead(), o))); } catch (e) {} };
     // invoices made before the app had its own folders (saved only into Downloads/Valkyrys) are copied in once, so they stay in Documents
     if (!cfgRead().imported) { try { A.importDownloads(DIRS.invoices); } catch (e) {} cfgSet({ imported: true }); }
+    // what was deleted in the app is kept 30 days in a hidden folder, then removed for good
+    try { for (const e of FS.readdirSync(".trash")) { const t = parseInt(e.name, 10); if (t && Date.now() - t > 30 * 86400000) FS.unlinkSync(".trash/" + e.name); } } catch (e) {}
     const list = (kind) => {
       const root = dirOf(kind), out = [];
       const walk = (dir, rel, depth) => {
@@ -149,7 +151,10 @@
       trashFile: async (rel, kind) => { // kept in a hidden folder of the app, never deleted for good
         if (!okRel(rel) || !EXT.test(rel)) return { error: "path" };
         const from = dirOf(kind) + "/" + rel; if (!FS.existsSync(from)) return { error: "missing" };
-        try { FS.mkdirSync(".trash"); FS.renameSync(from, ".trash/" + Date.now() + " " + rel.split("/").pop()); } catch (e) { return { error: "trash" }; }
+        const name = rel.split("/").pop();
+        try { FS.mkdirSync(".trash"); FS.renameSync(from, ".trash/" + Date.now() + " " + name); }
+        catch (e) { try { FS.unlinkSync(from); } catch (e2) { return { error: "trash" }; } } // it must be gone from the folder either way
+        if (kind !== "pos") { try { A.downloadsDelete(name); } catch (e) {} } // and the copy in Downloads/Valkyrys
         if (kind === "pos" && mail) { try { mail.forget(rel); } catch (e) {} }
         return { ok: true };
       },
@@ -223,9 +228,25 @@
       }
     }, true);
 
+    // PDFs another app handed to Valkyrys ("Share" / "Open with"): given to the page as if picked with "Kies PDF-bestanden"
+    let pageUp = false, retry = 0; const queue = [];
+    const takeIncoming = () => {
+      if (!pageUp || !A.incoming) return;
+      try { for (const f of JSON.parse(A.incoming()) || []) queue.push(f); } catch (e) {}
+      const input = document.querySelector("#file"); if (!queue.length || !input) return;
+      if (document.querySelector("dialog[open]")) { clearTimeout(retry); retry = setTimeout(takeIncoming, 2000); return; } // something is being asked: right after it
+      const dt = new DataTransfer();
+      for (const f of queue.splice(0)) { try { dt.items.add(new File([Buffer.from(f.data, "base64")], String(f.name || "document.pdf"), { type: "application/pdf" })); } catch (e) {} }
+      if (!dt.files.length) return;
+      const tab = document.querySelector("#tabInv"); if (tab) tab.click();
+      input.files = dt.files; input.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    window.__valkIncoming = takeIncoming;
+    window.addEventListener("load", () => { Promise.resolve(window.__valkUnlock).then(() => setTimeout(() => { pageUp = true; takeIncoming(); }, 1200)); });
+
     // what makes no sense on a phone: choosing, opening and forgetting the folders
     const st = document.createElement("style");
-    st.textContent = "html.android #folderPick, html.android #folderOpen, html.android #folderClear, html.android #poFolderPick, html.android #poFolderOpen, html.android #poFolderClear { display: none !important; }";
+    st.textContent = "html.android #folderPick, html.android #folderOpen, html.android #folderClear, html.android #poFolderPick, html.android #poFolderOpen, html.android #poFolderClear, html.android #npPick { display: none !important; }";
     document.head.appendChild(st);
   }
 

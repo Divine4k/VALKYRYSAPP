@@ -23,4 +23,11 @@ open(f"{D}/vendor/android-node.js", "w", encoding="utf-8").write(node)
 shim = rd("app/android-shim.js")
 open(f"{D}/vendor/local-shim.js", "w", encoding="utf-8").write(node + shim)
 os.remove(f"{D}/vendor/android-node.js")
+shutil.copy(f"{SP}/app/android-lock.js", f"{D}/vendor/android-lock.js")
+shutil.copy(f"{SP}/app/android-i18n.js", f"{D}/vendor/android-i18n.js")
+html = open(f"{D}/index.html", encoding="utf-8").read()
+for after, tag, before in (('<script src="js/boot-lock.js"></script>', '<script src="vendor/android-lock.js"></script>\n', True), ('<script src="i18n/pl.js"></script>', '\n<script src="vendor/android-i18n.js"></script>', False)):
+    assert html.count(after) == 1, after
+    html = html.replace(after, tag + after if before else after + tag)
+open(f"{D}/index.html", "w", encoding="utf-8").write(html)
 print("android web ->", D)
