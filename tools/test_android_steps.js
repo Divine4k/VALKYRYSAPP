@@ -84,6 +84,13 @@ module.exports = async (c) => {
   await page.click("#delGo");
   ok(await wait(() => !fs.existsSync(path.join(OUT, "store/Facturen", saved[0])) && !fs.existsSync(path.join(OUT, saved[0]))), "the invoice PDF is gone from the app's folder and from Downloads/Valkyrys", await page.evaluate(() => window.__dlDeleted));
   ok(await wait(() => page.evaluate(() => !document.querySelector('#docsList li[data-nr^="70-"]:not(.po-only)'))), "and from Documents");
+  // a purchase order without an invoice can be deleted from Documents too
+  await page.waitForSelector('#docsList li.po-only[data-po="PO-006475"] button[data-delpo]');
+  await page.evaluate(() => document.querySelector('#docsList li.po-only[data-po="PO-006475"] button[data-delpo]').scrollIntoView({ block: "center" }));
+  let asked = ""; page.once("dialog", (d) => { asked = d.message(); d.accept(); });
+  await page.click('#docsList li.po-only[data-po="PO-006475"] button[data-delpo]');
+  ok(await wait(() => !fs.existsSync(path.join(OUT, "store/Inkooporders/PO-006475.pdf")) && page.evaluate(() => !document.querySelector('#docsList li.po-only[data-po="PO-006475"]'))), "a PO without invoice has a bin: after the question it is gone from Documents and the PO folder", asked);
+  ok(asked === "PO-006475.pdf verwijderen?", "the question names the file", asked);
   ok(errs.length === 0, "no page errors: " + errs.join(" | "));
   await page.waitForTimeout(500); await c.app.close();
   // after a restart everything is still there

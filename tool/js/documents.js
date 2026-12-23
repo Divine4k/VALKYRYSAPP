@@ -229,7 +229,7 @@ function renderDocs() {
         <span class="c-amt">${s.total == null ? "–" : esc(core.eur(s.total))}</span>
         <span class="c-docs">${off("pdf", "PDF")}${off("word", "Word")}<button type="button" class="dchip k-po" data-doc="po" data-po="${esc(s.po)}" aria-label="${esc(tr("docsPoViewAria", s.po))}" title="${esc(s.poRec.f.name)}">PO</button></span>
         <span class="c-sent"><button type="button" class="primary mkinv" data-mkinv="${esc(s.po)}" aria-label="${esc(tr("docsMakeInvAria", s.po))}"${state.npBusy ? " disabled" : ""}>${esc(tr("docsMakeInv"))}</button></span>
-        <span class="c-act"></span>
+        <span class="c-act">${desk ? `<button type="button" class="del" data-delpo="${esc(s.po)}" aria-label="${esc(tr("docsLooseDelAria", s.poRec.f.name))}" title="${esc(tr("delGo"))}">${ICON_TRASH}</button>` : ""}</span>
       </li>`;
   };
   /** a file without an invoice number: its name, what could be read from it, the file itself to look at, show in its folder, to the Recycle Bin */
@@ -288,6 +288,7 @@ $("#docsList").addEventListener("click", async (e) => {
   if (r && desk) { try { const x = await desk.revealFile(r.dataset.reveal); if (x && x.error) toast(tr("dupShowFail")); } catch (err) { toast(tr("dupShowFail")); } return; }
   const dd = e.target.closest("button[data-deldoc]"); if (dd) { deleteSet(dd.dataset.deldoc, dd); return; }
   const dl = e.target.closest("button[data-delloose]"); if (dl) { deleteLoose(dl.dataset.delloose); return; }
+  const dp = e.target.closest("button[data-delpo]"); if (dp) { deletePo(dp.dataset.delpo); return; }
   if (c && c.dataset.rel) { const rel = c.dataset.rel; if (desk) previewDoc({ title: rel.split("/").pop(), load: () => desk.readFile(rel), open: { rel }, word: c.dataset.doc === "word" }); return; } // a file without a number
   const rm = e.target.closest("button[data-remake]"); if (rm) { remakeMissing(rm.dataset.remake, rm); return; }
   const ig = e.target.closest("button[data-missignore]"); if (ig) { state.keptMissing = new Set([...(state.keptMissing || []), ig.dataset.missignore]); saveKept("keptmissing", state.keptMissing); render(); return; }
@@ -359,6 +360,18 @@ async function deleteLoose(key) {
     for (const x of files) { try { const r = await desk.trashFile(x.rel, "invoices"); if (!r || !r.ok) bad++; } catch (e) { bad++; } }
     await refreshAll(); render();
     toast(bad ? tr("delSomeFail") : tr("docsLooseDeleted", files.map((x) => x.name).join(", ")));
+  } finally { state.delBusy = false; }
+}
+/** a purchase order that has no invoice: its file goes to the Recycle Bin, after asking (one fetched from the mail is not fetched again) */
+async function deletePo(po) {
+  if (state.delBusy || !desk) return;
+  const s = docSets().find((x) => x.poOnly && x.po === po); if (!s || !s.poRec) return;
+  if (!confirm(tr("docsLooseDelAsk", s.poRec.f.name))) return;
+  state.delBusy = true; let bad = 0;
+  try {
+    try { const r = await desk.trashFile(s.poRec.f.rel, "pos"); if (!r || !r.ok) bad++; } catch (e) { bad++; }
+    await refreshAll(); render();
+    toast(bad ? tr("delSomeFail") : tr("docsLooseDeleted", s.poRec.f.name));
   } finally { state.delBusy = false; }
 }
 async function deleteSet(nr, btn) {
